@@ -1,0 +1,39 @@
+services:
+  catalogue:
+    build: ./catalogue
+    ports: ["5001:5001"]
+    environment:
+      - DB_PATH=/data/catalogue.db
+    volumes:
+      - catalogue_data:/data
+    networks: [pme_net]
+
+  commandes:
+    build: ./commandes
+    ports: ["5002:5002"]
+    environment:
+      - DB_PATH=/data/commandes.db
+      - CATALOGUE_URL=http://catalogue:5001
+      - NOTIFY_URL=http://notifications:5003
+    volumes:
+      - commandes_data:/data
+    depends_on: [catalogue, notifications]
+    networks: [pme_net]
+
+  notifications:
+    build: ./notifications
+    ports: ["5003:5003"]
+    environment:
+      - DB_PATH=/data/notifications.db
+    volumes:
+      - notifications_data:/data
+    networks: [pme_net]
+
+volumes:
+  catalogue_data:
+  commandes_data:
+  notifications_data:
+
+networks:
+  pme_net:
+    driver: bridge
