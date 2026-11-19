@@ -1,38 +1,99 @@
 services:
+
   catalogue:
     build: ./catalogue
-    ports: ["5001:5001"]
+    container_name: catalogue-container
+    ports:
+      - "5001:5001"
+
     environment:
-      - DB_PATH=/data/catalogue.db
+      DB_PATH: /data/catalogue.db
+
     volumes:
       - catalogue_data:/data
-    networks: [pme_net]
 
-  commandes:
-    build: ./commandes
-    ports: ["5002:5002"]
-    environment:
-      - DB_PATH=/data/commandes.db
-      - CATALOGUE_URL=http://catalogue:5001
-      - NOTIFY_URL=http://notifications:5003
-    volumes:
-      - commandes_data:/data
-    depends_on: [catalogue, notifications]
-    networks: [pme_net]
+    networks:
+      - pme_net
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 
   notifications:
     build: ./notifications
-    ports: ["5003:5003"]
+    container_name: notifications-container
+    ports:
+      - "5003:5003"
+
     environment:
-      - DB_PATH=/data/notifications.db
+      DB_PATH: /data/notifications.db
+
     volumes:
       - notifications_data:/data
-    networks: [pme_net]
+
+    networks:
+      - pme_net
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5003/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+
+  commandes:
+    build: ./commandes
+    container_name: commandes-container
+    ports:
+      - "5002:5002"
+
+    environment:
+      DB_PATH: /data/commandes.db
+      CATALOGUE_URL: http://catalogue:5001
+      NOTIFY_URL: http://notifications:5003
+
+    volumes:
+      - commandes_data:/data
+
+    networks:
+      - pme_net
+
+    depends_on:
+      catalogue:
+        condition: service_healthy
+      notifications:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5002/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 
 volumes:
   catalogue_data:
   commandes_data:
   notifications_data:
+
 
 networks:
   pme_net:
