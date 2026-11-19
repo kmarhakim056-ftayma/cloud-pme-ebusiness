@@ -1,105 +1,233 @@
-# Cloud PME e-business — Architecture microservices
+# Cloud PME E-Business — Architecture Microservices
 
-Mini-projet de Cloud Computing (3ème année E-business, ESC Sfax) : modernisation d'une PME tunisienne de produits artisanaux (cosmétiques naturels, huiles essentielles, savons) avec une architecture de microservices conteneurisés.
+## 1. Présentation du projet
 
-## Architecture
+Ce projet consiste à moderniser l'infrastructure informatique d'une PME tunisienne spécialisée dans la vente de produits artisanaux, notamment les cosmétiques naturels, les huiles essentielles et les savons.
 
-Trois microservices indépendants, chacun avec son Dockerfile, sa base SQLite et un volume Docker dédié. Ils communiquent via le réseau Docker `pme_net`.
+L'objectif est de concevoir et de développer une architecture Cloud basée sur des microservices conteneurisés avec Docker.
 
-| Service | Port | Endpoints | Rôle |
-|---|---|---|---|
-| `catalogue` | 5001 | `GET /products`, `GET /products/{id}`, `POST /products`, `GET /health` | Gestion des produits (nom, prix, stock) |
-| `commandes` | 5002 | `POST /orders`, `GET /orders`, `GET /health` | Création des commandes ; appelle `catalogue` puis `notifications` |
-| `notifications` | 5003 | `POST /notify`, `GET /notifications`, `GET /health` | Enregistrement des notifications clients |
+Cette architecture permet de séparer les fonctionnalités de l'application, de faciliter leur maintenance et d'améliorer la communication entre les différents services.
 
-Déroulement d'une commande : `POST /orders` → vérification du produit et du stock auprès du catalogue → enregistrement de la commande → envoi de la notification.
+## 2. Architecture du projet
 
-## Structure du dépôt
+Le système est composé de trois microservices indépendants :
 
-```
+| Microservice | Port | Fonctionnalités |
+|---|---:|---|
+| Catalogue | 5001 | Gestion des produits, des prix et du stock |
+| Commandes | 5002 | Création et consultation des commandes |
+| Notifications | 5003 | Enregistrement et consultation des notifications |
+
+Une première application Flask est également développée dans le dossier `mon-app` pour la Partie 3 du projet.
+
+### Communication entre les microservices
+
+Lorsqu'un client passe une commande :
+
+1. Le service Commandes reçoit les informations de la commande.
+2. Il contacte le service Catalogue pour vérifier le produit.
+3. Il vérifie la disponibilité du stock.
+4. Le service Catalogue réserve la quantité demandée et met à jour le stock.
+5. Le service Commandes enregistre la commande dans sa base de données.
+6. Le service Notifications enregistre une notification de confirmation.
+
+## 3. Technologies utilisées
+
+- Python 3.12
+- Flask
+- SQLite
+- Docker
+- Docker Compose
+- Docker Volumes
+- Git et GitHub
+- API REST
+
+## 4. Structure du projet
+
+```text
 cloud-pme-ebusiness/
-├── docker-compose.yml
-├── mon-app/            # Partie 3 : première application Docker (port 8000)
+│
+├── mon-app/
+│   ├── app.py
+│   ├── requirements.txt
+│   └── Dockerfile
+│
 ├── catalogue/
+│   ├── app.py
+│   ├── requirements.txt
+│   └── Dockerfile
+│
 ├── commandes/
-└── notifications/
+│   ├── app.py
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+├── notifications/
+│   ├── app.py
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+├── docker-compose.yml
+├── README.md
+└── .gitignore
 ```
 
-## Prérequis
+## 5. Installation et lancement
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) installé et démarré
-- Git
+### Prérequis
 
-## Lancer le projet
+- Docker Desktop installé et démarré.
+- Git installé.
+
+### Récupération du projet
 
 ```bash
 git clone https://github.com/kmarhakim056-ftayma/cloud-pme-ebusiness.git
 cd cloud-pme-ebusiness
+```
+
+### Construction et démarrage des microservices
+
+```bash
 docker compose up -d --build
-docker ps
 ```
 
-## Tester
+### Vérification des conteneurs
 
-Liste des produits :
+```bash
+docker compose ps
 ```
+
+### Consulter les logs
+
+```bash
+docker compose logs
+```
+
+## 6. API REST et tests
+
+### Service Catalogue
+
+| Méthode | Endpoint | Description |
+|---|---|---|
+| GET | `/products` | Afficher tous les produits |
+| GET | `/products/<id>` | Afficher un produit |
+| POST | `/products` | Ajouter un produit |
+| POST | `/products/<id>/reserve` | Réserver du stock |
+| POST | `/products/<id>/release` | Restaurer du stock |
+| GET | `/health` | Vérifier l'état du service |
+
+Afficher les produits :
+
+```text
 http://localhost:5001/products
 ```
 
-Créer une commande (PowerShell) :
+### Service Commandes
+
+| Méthode | Endpoint | Description |
+|---|---|---|
+| POST | `/orders` | Créer une commande |
+| GET | `/orders` | Consulter les commandes |
+| GET | `/health` | Vérifier l'état du service |
+
+Exemple de création d'une commande avec PowerShell :
+
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:5002/orders -ContentType "application/json" -Body '{"product_id":1,"quantity":2,"email":"client@test.tn"}'
+Invoke-RestMethod -Method Post `
+-Uri http://localhost:5002/orders `
+-ContentType "application/json" `
+-Body '{"product_id":1,"quantity":2,"email":"client@test.tn"}'
 ```
 
-Créer une commande (bash) :
-```bash
-curl -X POST http://localhost:5002/orders -H "Content-Type: application/json" \
-  -d '{"product_id":1,"quantity":2,"email":"client@test.tn"}'
+Consulter les commandes :
+
+```text
+http://localhost:5002/orders
 ```
 
-Vérifier la notification envoyée :
-```
+### Service Notifications
+
+| Méthode | Endpoint | Description |
+|---|---|---|
+| POST | `/notify` | Enregistrer une notification |
+| GET | `/notifications` | Consulter les notifications |
+| GET | `/health` | Vérifier l'état du service |
+
+Consulter les notifications :
+
+```text
 http://localhost:5003/notifications
 ```
 
-Voir les logs de communication entre services :
+## 7. Persistance des données
+
+Chaque microservice possède sa propre base de données SQLite :
+
+- `catalogue.db`
+- `commandes.db`
+- `notifications.db`
+
+Les bases de données sont stockées dans trois volumes Docker indépendants :
+
+- `catalogue_data`
+- `commandes_data`
+- `notifications_data`
+
+Les volumes assurent la conservation des données même après la suppression des conteneurs.
+
+Pour vérifier les volumes :
+
 ```bash
-docker compose logs notifications
+docker volume ls
 ```
 
-## Persistance des données
-
-Les données sont stockées dans des volumes Docker (`catalogue_data`, `commandes_data`, `notifications_data`) et survivent à la suppression des conteneurs :
+Pour arrêter les services sans supprimer les données :
 
 ```bash
 docker compose down
-docker compose up -d
 ```
 
-> Attention : `docker compose down -v` supprime aussi les volumes, donc les données.
+Attention : la commande `docker compose down -v` supprime également les volumes et leurs données.
 
-## Application de la Partie 3
+## 8. Réseau Docker
+
+Les trois microservices communiquent à travers un réseau Docker personnalisé de type bridge nommé `pme_net`.
+
+Ce réseau permet aux conteneurs de communiquer en utilisant leurs noms de services.
+
+## 9. Health Checks
+
+Chaque microservice dispose d'un endpoint `/health`.
+
+Docker Compose utilise ces endpoints pour vérifier l'état des services et contrôler leur disponibilité au démarrage.
+
+## 10. Première application Docker — Partie 3
+
+La première application Flask est disponible dans le dossier `mon-app`.
+
+Pour la lancer indépendamment :
 
 ```bash
 cd mon-app
 docker build -t mon-app .
 docker run -p 8000:8000 mon-app
 ```
-Puis ouvrir http://localhost:8000.
 
-## Arrêter le projet
+Accès :
+
+```text
+http://localhost:8000
+```
+
+## 11. Arrêt du projet
 
 ```bash
 docker compose down
 ```
 
-## Technologies
+## 12. Équipe du projet
 
-Python 3.12, Flask, SQLite, Docker, Docker Compose, GitHub.
-
-## Équipe
-
-- [Hakim Kmar]
-- [Elloumi chaima]
+Projet réalisé dans le cadre du module Cloud Computing — 3ème année E-Business, ESC Sfax.
 
 Encadrant : M. Kais Loukil
