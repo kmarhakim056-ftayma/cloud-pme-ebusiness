@@ -1,100 +1,145 @@
+# Plateforme e-business PME : 3 microservices Flask + 3 bases PostgreSQL
+# Lancement : docker compose up -d --build
+# Les valeurs ${VAR:-défaut} peuvent être surchargées par un fichier .env (voir .env.example)
+
+x-postgres: &postgres-defaults
+  image: postgres:16-alpine
+  restart: unless-stopped
+  networks:
+    - db_net
+
+x-app-healthcheck: &app-healthcheck-timing
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 15s
+
 services:
 
+  # ---------------------------------------------------------------
+  # Bases de données PostgreSQL (une par microservice)
+  # Aucun port publié : accessibles uniquement via le réseau db_net
+  # ---------------------------------------------------------------
+  catalogue-db:
+    <<: *postgres-defaults
+    container_name: catalogue-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pme_password}
+      POSTGRES_DB: ${CATALOGUE_DB:-catalogue}
+    volumes:
+      - catalogue_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  commandes-db:
+    <<: *postgres-defaults
+    container_name: commandes-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pme_password}
+      POSTGRES_DB: ${COMMANDES_DB:-commandes}
+    volumes:
+      - commandes_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  notifications-db:
+    <<: *postgres-defaults
+    container_name: notifications-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pme_password}
+      POSTGRES_DB: ${NOTIFICATIONS_DB:-notifications}
+    volumes:
+      - notifications_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------------------------------------------------------------
+  # Microservices
+  # ---------------------------------------------------------------
   catalogue:
     build: ./catalogue
     container_name: catalogue-container
+    restart: unless-stopped
     ports:
       - "5001:5001"
-
     environment:
-      DB_PATH: /data/catalogue.db
-
-    volumes:
-      - catalogue_data:/data
-
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pme}:${POSTGRES_PASSWORD:-pme_password}@catalogue-db:5432/${CATALOGUE_DB:-catalogue}
     networks:
       - pme_net
-
+      - db_net
+    depends_on:
+      catalogue-db:
+        condition: service_healthy
     healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/health')"]
+      <<: *app-healthcheck-timing
 
   notifications:
     build: ./notifications
     container_name: notifications-container
+    restart: unless-stopped
     ports:
       - "5003:5003"
-
     environment:
-      DB_PATH: /data/notifications.db
-
-    volumes:
-      - notifications_data:/data
-
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pme}:${POSTGRES_PASSWORD:-pme_password}@notifications-db:5432/${NOTIFICATIONS_DB:-notifications}
     networks:
       - pme_net
-
+      - db_net
+    depends_on:
+      notifications-db:
+        condition: service_healthy
     healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:5003/health')"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5003/health')"]
+      <<: *app-healthcheck-timing
 
   commandes:
     build: ./commandes
     container_name: commandes-container
+    restart: unless-stopped
     ports:
       - "5002:5002"
-
     environment:
-      DB_PATH: /data/commandes.db
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pme}:${POSTGRES_PASSWORD:-pme_password}@commandes-db:5432/${COMMANDES_DB:-commandes}
       CATALOGUE_URL: http://catalogue:5001
       NOTIFY_URL: http://notifications:5003
-
-    volumes:
-      - commandes_data:/data
-
     networks:
       - pme_net
-
+      - db_net
     depends_on:
+      commandes-db:
+        condition: service_healthy
       catalogue:
         condition: service_healthy
       notifications:
         condition: service_healthy
-
     healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:5002/health')"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5002/health')"]
+      <<: *app-healthcheck-timing
 
 
 volumes:
-  catalogue_data:
-  commandes_data:
-  notifications_data:
+  catalogue_pgdata:
+  commandes_pgdata:
+  notifications_pgdata:
 
 
 networks:
+  # Réseau des microservices (communication par nom de service)
   pme_net:
     driver: bridge
+  # Réseau privé des bases de données : internal = aucun accès depuis l'extérieur
+  db_net:
+    driver: bridge
+    internal: true
