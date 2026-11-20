@@ -1,42 +1,64 @@
 import os
-import sqlite3
-
+import time
+from contextlib import contextmanager
 from datetime import datetime
+
+import psycopg2
+import psycopg2.extras
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-DB = os.getenv("DB_PATH", "/data/notifications.db")
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "postgresql://pme:pme_password@notifications-db:5432/notifications"
+)
 
 
+@contextmanager
 def db():
-    conn = sqlite3.connect(DB, timeout=10)
-    conn.row_factory = sqlite3.Row
-    return conn
+    """Connexion PostgreSQL : commit automatique, rollback en cas d'erreur."""
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=5)
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                yield cur
+    finally:
+        conn.close()
 
 
-def init():
-    os.makedirs(os.path.dirname(DB), exist_ok=True)
-
-    with db() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS notifications (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT NOT NULL,
-                message TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
+def init(retries=15, delay=2):
+    for attempt in range(1, retries + 1):
+        try:
+            with db() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(1003)")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS notifications (
+                        id SERIAL PRIMARY KEY,
+                        email TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                """)
+            return
+        except psycopg2.OperationalError:
+            if attempt == retries:
+                raise
+            time.sleep(delay)
 
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", service="notifications")
+    try:
+        with db() as cur:
+            cur.execute("SELECT 1")
+    except psycopg2.Error:
+        return jsonify(status="error", service="notifications", database="indisponible"), 503
+    return jsonify(status="ok", service="notifications", database="postgresql")
 
 
 @app.post("/notify")
 def notify():
-
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -51,38 +73,27 @@ def notify():
     if not isinstance(message, str) or not message.strip():
         return jsonify(error="Message obligatoire"), 400
 
-    with db() as conn:
-        cursor = conn.execute("""
+    with db() as cur:
+        cur.execute(
+            """
             INSERT INTO notifications(email, message, created_at)
-            VALUES (?, ?, ?)
-        """, (
-            email,
-            message,
-            datetime.now().isoformat()
-        ))
+            VALUES (%s, %s, %s) RETURNING id
+            """,
+            (email, message, datetime.now().isoformat()),
+        )
+        notification_id = cur.fetchone()["id"]
 
-        notification_id = cursor.lastrowid
+    print(f"[NOTIFICATION] -> {email} : {message}", flush=True)
 
-    print(
-        f"[NOTIFICATION] -> {email} : {message}",
-        flush=True
-    )
-
-    return jsonify(
-        status="envoyée",
-        notification_id=notification_id
-    ), 201
+    return jsonify(status="envoyée", notification_id=notification_id), 201
 
 
 @app.get("/notifications")
 def list_notifications():
-
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM notifications ORDER BY id DESC"
-        ).fetchall()
-
-    return jsonify([dict(row) for row in rows])
+    with db() as cur:
+        cur.execute("SELECT * FROM notifications ORDER BY id DESC")
+        rows = cur.fetchall()
+    return jsonify(rows)
 
 
 init()
