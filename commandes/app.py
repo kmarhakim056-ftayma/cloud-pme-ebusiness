@@ -1,12 +1,19 @@
 import os
-import sqlite3
+import time
+from contextlib import contextmanager
+
+import psycopg2
+import psycopg2.extras
 import requests
 
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-DB = os.getenv("DB_PATH", "/data/commandes.db")
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "postgresql://pme:pme_password@commandes-db:5432/commandes"
+)
 
 CATALOGUE_URL = os.getenv(
     "CATALOGUE_URL",
@@ -19,40 +26,56 @@ NOTIFY_URL = os.getenv(
 )
 
 
+@contextmanager
 def db():
-    conn = sqlite3.connect(DB, timeout=10)
-    conn.row_factory = sqlite3.Row
-    return conn
+    """Connexion PostgreSQL : commit automatique, rollback en cas d'erreur."""
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=5)
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                yield cur
+    finally:
+        conn.close()
 
 
-def init():
-    os.makedirs(os.path.dirname(DB), exist_ok=True)
-
-    with db() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                product_id INTEGER NOT NULL,
-                quantity INTEGER NOT NULL,
-                total REAL NOT NULL,
-                email TEXT NOT NULL
-            )
-        """)
+def init(retries=15, delay=2):
+    for attempt in range(1, retries + 1):
+        try:
+            with db() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(1002)")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS orders (
+                        id SERIAL PRIMARY KEY,
+                        product_id INTEGER NOT NULL,
+                        quantity INTEGER NOT NULL CHECK (quantity > 0),
+                        total DOUBLE PRECISION NOT NULL,
+                        email TEXT NOT NULL
+                    )
+                """)
+            return
+        except psycopg2.OperationalError:
+            if attempt == retries:
+                raise
+            time.sleep(delay)
 
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", service="commandes")
+    try:
+        with db() as cur:
+            cur.execute("SELECT 1")
+    except psycopg2.Error:
+        return jsonify(status="error", service="commandes", database="indisponible"), 503
+    return jsonify(status="ok", service="commandes", database="postgresql")
 
 
 @app.get("/orders")
 def list_orders():
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM orders ORDER BY id DESC"
-        ).fetchall()
+    with db() as cur:
+        cur.execute("SELECT * FROM orders ORDER BY id DESC")
+        rows = cur.fetchall()
 
-    return jsonify([dict(row) for row in rows])
+    return jsonify(rows)
 
 
 @app.post("/orders")
@@ -128,15 +151,15 @@ def create_order():
     # 4. Enregistrer la commande
 
     try:
-        with db() as conn:
-            cursor = conn.execute("""
+        with db() as cur:
+            cur.execute("""
                 INSERT INTO orders(product_id, quantity, total, email)
-                VALUES (?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s) RETURNING id
             """, (product_id, quantity, total, email))
 
-            order_id = cursor.lastrowid
+            order_id = cur.fetchone()["id"]
 
-    except sqlite3.Error:
+    except psycopg2.Error:
 
         # Restaurer le stock si l'enregistrement échoue
 
