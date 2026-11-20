@@ -1,73 +1,91 @@
 import os
-import sqlite3
+import time
+from contextlib import contextmanager
+
+import psycopg2
+import psycopg2.extras
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-DB = os.getenv("DB_PATH", "/data/catalogue.db")
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "postgresql://pme:pme_password@catalogue-db:5432/catalogue"
+)
 
 
+@contextmanager
 def db():
-    conn = sqlite3.connect(DB, timeout=10)
-    conn.row_factory = sqlite3.Row
-    return conn
+    """Connexion PostgreSQL : commit automatique, rollback en cas d'erreur."""
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=5)
+    try:
+        with conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                yield cur
+    finally:
+        conn.close()
 
 
-def init():
-    os.makedirs(os.path.dirname(DB), exist_ok=True)
-
-    with db() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS products (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                price REAL NOT NULL,
-                stock INTEGER NOT NULL
-            )
-        """)
-
-        count = conn.execute(
-            "SELECT COUNT(*) FROM products"
-        ).fetchone()[0]
-
-        if count == 0:
-            conn.executemany("""
-                INSERT INTO products(name, price, stock)
-                VALUES (?, ?, ?)
-            """, [
-                ("Savon à l'huile d'olive", 8.5, 100),
-                ("Huile essentielle de lavande", 25.0, 50),
-                ("Crème au beurre de karité", 18.0, 70)
-            ])
+def init(retries=15, delay=2):
+    """Crée la table et les produits de démonstration (avec attente de la base)."""
+    for attempt in range(1, retries + 1):
+        try:
+            with db() as cur:
+                # Verrou : évite les doublons si plusieurs workers démarrent ensemble
+                cur.execute("SELECT pg_advisory_xact_lock(1001)")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS products (
+                        id SERIAL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        price DOUBLE PRECISION NOT NULL CHECK (price > 0),
+                        stock INTEGER NOT NULL CHECK (stock >= 0)
+                    )
+                """)
+                cur.execute("SELECT COUNT(*) AS n FROM products")
+                if cur.fetchone()["n"] == 0:
+                    cur.executemany(
+                        "INSERT INTO products(name, price, stock) VALUES (%s, %s, %s)",
+                        [
+                            ("Savon à l'huile d'olive", 8.5, 100),
+                            ("Huile essentielle de lavande", 25.0, 50),
+                            ("Crème au beurre de karité", 18.0, 70),
+                        ],
+                    )
+            return
+        except psycopg2.OperationalError:
+            if attempt == retries:
+                raise
+            time.sleep(delay)
 
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", service="catalogue")
+    try:
+        with db() as cur:
+            cur.execute("SELECT 1")
+    except psycopg2.Error:
+        return jsonify(status="error", service="catalogue", database="indisponible"), 503
+    return jsonify(status="ok", service="catalogue", database="postgresql")
 
 
 @app.get("/products")
 def list_products():
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM products ORDER BY id"
-        ).fetchall()
-
-    return jsonify([dict(row) for row in rows])
+    with db() as cur:
+        cur.execute("SELECT * FROM products ORDER BY id")
+        rows = cur.fetchall()
+    return jsonify(rows)
 
 
 @app.get("/products/<int:pid>")
 def get_product(pid):
-    with db() as conn:
-        row = conn.execute(
-            "SELECT * FROM products WHERE id = ?",
-            (pid,)
-        ).fetchone()
+    with db() as cur:
+        cur.execute("SELECT * FROM products WHERE id = %s", (pid,))
+        row = cur.fetchone()
 
     if not row:
         return jsonify(error="Produit introuvable"), 404
 
-    return jsonify(dict(row))
+    return jsonify(row)
 
 
 @app.post("/products")
@@ -90,18 +108,14 @@ def add_product():
     if isinstance(stock, bool) or not isinstance(stock, int) or stock < 0:
         return jsonify(error="Stock invalide"), 400
 
-    with db() as conn:
-        cursor = conn.execute("""
-            INSERT INTO products(name, price, stock)
-            VALUES (?, ?, ?)
-        """, (name.strip(), price, stock))
+    with db() as cur:
+        cur.execute(
+            "INSERT INTO products(name, price, stock) VALUES (%s, %s, %s) RETURNING id",
+            (name.strip(), price, stock),
+        )
+        product_id = cur.fetchone()["id"]
 
-        product_id = cursor.lastrowid
-
-    return jsonify(
-        message="Produit ajouté avec succès",
-        id=product_id
-    ), 201
+    return jsonify(message="Produit ajouté avec succès", id=product_id), 201
 
 
 @app.post("/products/<int:pid>/reserve")
@@ -116,30 +130,31 @@ def reserve_stock(pid):
     if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
         return jsonify(error="Quantité invalide"), 400
 
-    with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with db() as cur:
+        # Décrément atomique : impossible de passer sous zéro, même en concurrence
+        cur.execute(
+            """
+            UPDATE products SET stock = stock - %s
+            WHERE id = %s AND stock >= %s
+            RETURNING stock
+            """,
+            (quantity, pid, quantity),
+        )
+        updated = cur.fetchone()
 
-        product = conn.execute(
-            "SELECT * FROM products WHERE id = ?",
-            (pid,)
-        ).fetchone()
+        if updated:
+            return jsonify(
+                message="Stock réservé avec succès",
+                remaining_stock=updated["stock"]
+            )
 
-        if not product:
-            return jsonify(error="Produit introuvable"), 404
+        cur.execute("SELECT 1 FROM products WHERE id = %s", (pid,))
+        exists = cur.fetchone()
 
-        if product["stock"] < quantity:
-            return jsonify(error="Stock insuffisant"), 400
+    if not exists:
+        return jsonify(error="Produit introuvable"), 404
 
-        conn.execute("""
-            UPDATE products
-            SET stock = stock - ?
-            WHERE id = ?
-        """, (quantity, pid))
-
-    return jsonify(
-        message="Stock réservé avec succès",
-        remaining_stock=product["stock"] - quantity
-    )
+    return jsonify(error="Stock insuffisant"), 400
 
 
 @app.post("/products/<int:pid>/release")
@@ -154,15 +169,15 @@ def release_stock(pid):
     if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
         return jsonify(error="Quantité invalide"), 400
 
-    with db() as conn:
-        cursor = conn.execute("""
-            UPDATE products
-            SET stock = stock + ?
-            WHERE id = ?
-        """, (quantity, pid))
+    with db() as cur:
+        cur.execute(
+            "UPDATE products SET stock = stock + %s WHERE id = %s",
+            (quantity, pid),
+        )
+        found = cur.rowcount
 
-        if cursor.rowcount == 0:
-            return jsonify(error="Produit introuvable"), 404
+    if found == 0:
+        return jsonify(error="Produit introuvable"), 404
 
     return jsonify(message="Stock restauré")
 
