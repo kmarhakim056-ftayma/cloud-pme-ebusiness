@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [mon-app, catalogue, commandes, notifications]
+        service: [mon-app, catalogue, commandes, notifications, gateway]
 
     steps:
       - name: Récupérer le code
@@ -78,6 +78,54 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
+  dependency-audit:
+    name: Audit des dépendances - ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [catalogue, commandes, notifications, mon-app]
+
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Installer Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installer pip-audit
+        run: pip install pip-audit
+
+      - name: Rechercher les failles connues (CVE)
+        run: pip-audit -r ${{ matrix.service }}/requirements.txt
+
+  image-scan:
+    name: Scan Trivy - ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [mon-app, catalogue, commandes, notifications, gateway]
+
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Construire l'image
+        run: docker build -t pme-${{ matrix.service }}:scan ./${{ matrix.service }}
+
+      - name: Scanner l'image avec Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: pme-${{ matrix.service }}:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          # "0" = rapport seulement. Passer à "1" pour faire échouer la CI
+          # dès qu'une faille grave corrigeable est détectée.
+          exit-code: "0"
+
   integration:
     name: Test d'intégration Docker Compose
     runs-on: ubuntu-latest
@@ -93,24 +141,57 @@ jobs:
       - name: Vérifier l'état des conteneurs
         run: docker compose ps
 
-      - name: Vérifier les endpoints /health
+      - name: Vérifier les endpoints /health (via la passerelle HTTPS)
         run: |
-          curl --fail --silent http://localhost:5001/health
-          curl --fail --silent http://localhost:5002/health
-          curl --fail --silent http://localhost:5003/health
+          curl --fail --silent -k https://localhost/health/catalogue
+          curl --fail --silent -k https://localhost/health/commandes
+          curl --fail --silent -k https://localhost/health/notifications
 
       - name: Scénario de commande de bout en bout
         run: |
-          curl --fail --silent http://localhost:5001/products
-          curl --fail --silent -X POST http://localhost:5002/orders \
+          curl --fail --silent -k https://localhost/products
+          curl --fail --silent -k -X POST https://localhost/orders \
             -H "Content-Type: application/json" \
             -d '{"product_id":1,"quantity":2,"email":"client@test.tn"}'
           echo
-          STOCK=$(curl --fail --silent http://localhost:5001/products/1 | python3 -c "import sys,json; print(json.load(sys.stdin)['stock'])")
+          STOCK=$(curl --fail --silent -k https://localhost/products/1 | python3 -c "import sys,json; print(json.load(sys.stdin)['stock'])")
           echo "Stock après commande : $STOCK"
           test "$STOCK" = "98"
-          curl --fail --silent http://localhost:5003/notifications | grep -q "client@test.tn"
-          curl --fail --silent http://localhost:5002/orders | grep -q "client@test.tn"
+          curl --fail --silent -k https://localhost/notifications -H "X-API-Key: admin-dev-key" | grep -q "client@test.tn"
+          curl --fail --silent -k https://localhost/orders -H "X-API-Key: admin-dev-key" | grep -q "client@test.tn"
+
+      - name: Sécurité - HTTP redirigé vers HTTPS
+        run: test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/products)" = "301"
+
+      - name: Sécurité - en-têtes de sécurité présents
+        run: |
+          curl -sk -D - -o /dev/null https://localhost/products | grep -qi "strict-transport-security"
+          curl -sk -D - -o /dev/null https://localhost/products | grep -qi "x-content-type-options: nosniff"
+
+      - name: Sécurité - routes protégées refusées sans clé (401)
+        run: |
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/orders)" = "401"
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/notifications)" = "401"
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/products -H 'Content-Type: application/json' -d '{"name":"X","price":5,"stock":1}')" = "401"
+
+      - name: Sécurité - ajout de produit avec la clé admin (201)
+        run: |
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/products -H 'Content-Type: application/json' -H 'X-API-Key: admin-dev-key' -d '{"name":"Produit CI","price":5,"stock":1}')" = "201"
+
+      - name: Sécurité - routes internes interdites depuis l'extérieur (403)
+        run: |
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/products/1/reserve)" = "403"
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/products/1/reserve -H 'X-Internal-Token: internal-dev-token')" = "403"
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/notify)" = "404"
+
+      - name: Sécurité - les ports des microservices ne sont plus publiés
+        run: |
+          for port in 5001 5002 5003; do
+            if curl -s --max-time 3 "http://localhost:${port}/health" > /dev/null; then
+              echo "Le port ${port} est encore accessible depuis l'extérieur !"
+              exit 1
+            fi
+          done
 
       - name: Afficher les logs en cas d'échec
         if: failure()
