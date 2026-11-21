@@ -1,5 +1,6 @@
-# Plateforme e-business PME : 3 microservices Flask + 3 bases PostgreSQL
+# Plateforme e-business PME : passerelle Nginx (HTTPS) + 3 microservices Flask + 3 bases PostgreSQL
 # Lancement : docker compose up -d --build
+# Point d'entrée unique : https://localhost (certificat auto-signé, utiliser curl -k)
 # Les valeurs ${VAR:-défaut} peuvent être surchargées par un fichier .env (voir .env.example)
 
 x-postgres: &postgres-defaults
@@ -13,6 +14,19 @@ x-app-healthcheck: &app-healthcheck-timing
   timeout: 5s
   retries: 5
   start_period: 15s
+
+# Durcissement des conteneurs applicatifs :
+#  - no-new-privileges : le processus ne peut pas gagner de privilèges
+#  - cap_drop ALL      : aucune capacité Linux spéciale
+#  - read_only         : système de fichiers en lecture seule (sauf /tmp en mémoire)
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp
 
 services:
 
@@ -69,13 +83,14 @@ services:
   # Microservices
   # ---------------------------------------------------------------
   catalogue:
+    <<: *hardening
     build: ./catalogue
     container_name: catalogue-container
     restart: unless-stopped
-    ports:
-      - "5001:5001"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-pme}:${POSTGRES_PASSWORD:-pme_password}@catalogue-db:5432/${CATALOGUE_DB:-catalogue}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-admin-dev-key}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-dev-token}
     networks:
       - pme_net
       - db_net
@@ -87,13 +102,14 @@ services:
       <<: *app-healthcheck-timing
 
   notifications:
+    <<: *hardening
     build: ./notifications
     container_name: notifications-container
     restart: unless-stopped
-    ports:
-      - "5003:5003"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-pme}:${POSTGRES_PASSWORD:-pme_password}@notifications-db:5432/${NOTIFICATIONS_DB:-notifications}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-admin-dev-key}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-dev-token}
     networks:
       - pme_net
       - db_net
@@ -105,15 +121,16 @@ services:
       <<: *app-healthcheck-timing
 
   commandes:
+    <<: *hardening
     build: ./commandes
     container_name: commandes-container
     restart: unless-stopped
-    ports:
-      - "5002:5002"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-pme}:${POSTGRES_PASSWORD:-pme_password}@commandes-db:5432/${COMMANDES_DB:-commandes}
       CATALOGUE_URL: http://catalogue:5001
       NOTIFY_URL: http://notifications:5003
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-admin-dev-key}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-dev-token}
     networks:
       - pme_net
       - db_net
@@ -126,6 +143,29 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5002/health')"]
+      <<: *app-healthcheck-timing
+
+  # ---------------------------------------------------------------
+  # Passerelle Nginx : seul service exposé à l'extérieur (80 -> 443)
+  # ---------------------------------------------------------------
+  gateway:
+    build: ./gateway
+    container_name: gateway
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - pme_net
+    depends_on:
+      catalogue:
+        condition: service_healthy
+      commandes:
+        condition: service_healthy
+      notifications:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
       <<: *app-healthcheck-timing
 
 

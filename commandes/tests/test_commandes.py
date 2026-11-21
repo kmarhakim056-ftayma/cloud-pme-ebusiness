@@ -67,3 +67,28 @@ def test_notification_failure_does_not_cancel_order(client, fake_services, monke
     assert r.status_code == 201
     assert r.get_json()["notification"] == "échec de l'envoi"
     assert len(client.get("/orders").get_json()) == 1
+
+
+# ---------------------------------------------------------------
+# Sécurité
+# ---------------------------------------------------------------
+def test_list_orders_requires_admin_key(anon_client):
+    assert anon_client.get("/orders").status_code == 401
+
+
+def test_list_orders_rejects_wrong_key(anon_client):
+    assert anon_client.get("/orders", headers={"X-API-Key": "faux"}).status_code == 401
+
+
+def test_customers_can_still_create_orders_without_secret(anon_client, fake_services):
+    # Passer commande reste public : seule la consultation est protégée
+    r = anon_client.post("/orders", json=ORDER)
+    assert r.status_code == 201
+
+
+def test_internal_token_is_sent_to_other_services(client, fake_services):
+    client.post("/orders", json=ORDER)
+    reserve = next(h for u, h in fake_services["headers"] if u.endswith("/reserve"))
+    notify = next(h for u, h in fake_services["headers"] if u.endswith("/notify"))
+    assert reserve.get("X-Internal-Token") == "test-internal-token"
+    assert notify.get("X-Internal-Token") == "test-internal-token"

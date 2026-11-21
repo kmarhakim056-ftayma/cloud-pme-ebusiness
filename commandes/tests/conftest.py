@@ -4,6 +4,11 @@ os.environ.setdefault(
     "DATABASE_URL", "postgresql://pme:pme_password@localhost:5432/commandes_test"
 )
 
+
+# Secrets de test (doivent être définis AVANT l'import de l'application)
+os.environ.setdefault("ADMIN_API_KEY", "test-admin-key")
+os.environ.setdefault("INTERNAL_TOKEN", "test-internal-token")
+
 import pytest
 import requests
 
@@ -29,13 +34,22 @@ def client():
         cur.execute("DROP TABLE IF EXISTS orders")
     commandes_app.init()
     commandes_app.app.config["TESTING"] = True
+    test_client = commandes_app.app.test_client()
+    # Client « administrateur » : peut consulter la liste des commandes
+    test_client.environ_base.update({"HTTP_X_API_KEY": "test-admin-key"})
+    return test_client
+
+
+@pytest.fixture()
+def anon_client(client):
+    """Client SANS aucun secret (visiteur anonyme)."""
     return commandes_app.app.test_client()
 
 
 @pytest.fixture()
 def fake_services(monkeypatch):
     """Simule les services Catalogue et Notifications (aucun appel réseau réel)."""
-    state = {"calls": []}
+    state = {"calls": [], "headers": []}
     product = {"id": 1, "name": "Savon à l'huile d'olive", "price": 8.5, "stock": 100}
 
     def fake_get(url, **kwargs):
@@ -46,6 +60,7 @@ def fake_services(monkeypatch):
 
     def fake_post(url, **kwargs):
         state["calls"].append(("POST", url, kwargs.get("json")))
+        state["headers"].append((url, kwargs.get("headers") or {}))
         if "/reserve" in url:
             return FakeResponse(200, {"message": "ok"})
         if "/release" in url:

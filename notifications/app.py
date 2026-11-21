@@ -1,13 +1,38 @@
+import hmac
 import os
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from functools import wraps
 
 import psycopg2
 import psycopg2.extras
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
+
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")
+INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "")
+
+
+def require_secret(secret, header):
+    """Protège une route : l'en-tête HTTP `header` doit contenir `secret`.
+
+    - Si le secret n'est pas configuré, la route refuse tout (fermée par défaut).
+    - hmac.compare_digest : comparaison à temps constant (anti attaque par timing).
+    """
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            provided = request.headers.get(header, "")
+            if not secret or not hmac.compare_digest(provided.encode(), secret.encode()):
+                return jsonify(error="Non autorisé"), 401
+            return view(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -58,6 +83,7 @@ def health():
 
 
 @app.post("/notify")
+@require_secret(INTERNAL_TOKEN, "X-Internal-Token")
 def notify():
     data = request.get_json(silent=True)
 
@@ -89,6 +115,7 @@ def notify():
 
 
 @app.get("/notifications")
+@require_secret(ADMIN_API_KEY, "X-API-Key")
 def list_notifications():
     with db() as cur:
         cur.execute("SELECT * FROM notifications ORDER BY id DESC")
