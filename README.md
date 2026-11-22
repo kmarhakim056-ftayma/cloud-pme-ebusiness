@@ -407,6 +407,5 @@ Projet réalisé dans le cadre du module Cloud Computing — 3ème année E-Busi
 
 - Chaima Elloumi
 - Kmar Hakim
-<!-- Ajouter ici les autres membres du groupe (3 à 4 étudiants selon le sujet) -->
 
 Encadrant : M. Kais Loukil
