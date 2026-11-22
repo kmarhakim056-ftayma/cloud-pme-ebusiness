@@ -386,7 +386,7 @@ Les secrets se règlent dans le fichier `.env` (voir `.env.example`) : `ADMIN_AP
 | Livrable demandé | Où le trouver |
 |---|---|
 | Rapport PDF (analyse, tableaux, schémas, recommandations) | `docs/Rapport_Mini-projet_Cloud.pdf` |
-| Dépôt GitHub complet | Ce dépôt |
+| Dépôt GitHub complet | [Ce dépôt](https://github.com/kmarhakim056-ftayma/cloud-pme-ebusiness.git) |
 | Dockerfile(s) | `mon-app/`, `catalogue/`, `commandes/`, `notifications/`, `gateway/` |
 | `docker-compose.yml` | À la racine |
 | Schéma d'architecture | Section 2 et `docs/architecture.png` |
