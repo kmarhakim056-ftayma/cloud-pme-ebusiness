@@ -389,7 +389,7 @@ Les secrets se règlent dans le fichier `.env` (voir `.env.example`) : `ADMIN_AP
 | Dépôt GitHub complet | [Ce dépôt](https://github.com/kmarhakim056-ftayma/cloud-pme-ebusiness.git) |
 | Dockerfile(s) | `mon-app/`, `catalogue/`, `commandes/`, `notifications/`, `gateway/` |
 | `docker-compose.yml` | À la racine |
-| Schéma d'architecture | Section 2 et docs/architecture.png |
+| Schéma d'architecture | Section 2 et 'docs/architecture.png' |
 | Captures d'écran (Docker Desktop, `docker ps`, application, communication) | Dossier `docs/` et rapport PDF |
 | Vidéo de démonstration (5 à 10 min) | [Voir la vidéo](https://REMPLACER-PAR-LE-LIEN-DE-LA-VIDEO) |
 | Bonus 1, 2, 3 | Sections 1, 8 et 9 |
