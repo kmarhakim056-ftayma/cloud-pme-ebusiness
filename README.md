@@ -2,9 +2,31 @@
 
 ![CI/CD](https://github.com/kmarhakim056-ftayma/cloud-pme-ebusiness/actions/workflows/ci.yml/badge.svg)
 
+> Mini-projet de Cloud Computing — 3ème année E-Business — ESC Sfax
+> Sujet : *Cloudifier une PME e-business avec une architecture microservices*
+
+## Sommaire
+
+1. [Présentation du projet](#1-présentation-du-projet)
+2. [Architecture](#2-architecture)
+3. [Technologies utilisées](#3-technologies-utilisées)
+4. [Structure du dépôt](#4-structure-du-dépôt)
+5. [Installation et lancement](#5-installation-et-lancement)
+6. [Démonstration rapide](#6-démonstration-rapide-5-minutes)
+7. [API REST](#7-api-rest)
+8. [Persistance, réseaux et health checks](#8-persistance-réseaux-et-health-checks)
+9. [Tests automatiques et CI/CD](#9-tests-automatiques-et-cicd-bonus-3)
+10. [Partie 2 et 3 : Docker et première application](#10-parties-2-et-3--docker-et-première-application)
+11. [Sécurité](#11-sécurité-bonus)
+12. [Livrables du sujet](#12-livrables-du-sujet)
+13. [Arrêt et nettoyage](#13-arrêt-et-nettoyage)
+14. [Équipe du projet](#14-équipe-du-projet)
+
+---
+
 ## 1. Présentation du projet
 
-Ce projet consiste à moderniser l'infrastructure informatique d'une PME tunisienne spécialisée dans la vente de produits artisanaux (cosmétiques naturels, huiles essentielles, savons).
+Ce projet modernise l'infrastructure informatique d'une PME tunisienne spécialisée dans la vente en ligne de produits artisanaux (cosmétiques naturels, huiles essentielles, savons).
 
 Il met en œuvre une architecture Cloud basée sur des **microservices conteneurisés avec Docker**, chacun disposant de sa **propre base PostgreSQL**, orchestrés par **Docker Compose** et validés par un pipeline **CI/CD GitHub Actions**.
 
@@ -14,11 +36,15 @@ Il met en œuvre une architecture Cloud basée sur des **microservices conteneur
 |---|---|
 | **Bonus 1 : Base de données** | Une base **PostgreSQL 16** dans un conteneur Docker pour chaque microservice (`catalogue-db`, `commandes-db`, `notifications-db`). |
 | **Bonus 2 : Docker Compose avancé** | Volumes persistants, variables d'environnement (fichier `.env`), deux réseaux personnalisés (`pme_net`, `db_net` privé), health checks et ordre de démarrage (`depends_on`). |
-| **Bonus 3 : CI/CD** | Workflow GitHub Actions : tests `pytest`, construction des images Docker, test d'intégration de toute la stack. |
-| **Bonus Passerelle Nginx** | Point d'entrée unique en **HTTPS** (certificat auto-signé), redirection HTTP→HTTPS, microservices non exposés. |
-| **Bonus Sécurité** | Clé admin et jeton interne, limitation de débit, en-têtes de sécurité, conteneurs durcis, scan `pip-audit` et Trivy dans la CI (voir section 12). |
+| **Bonus 3 : CI/CD** | Workflow GitHub Actions : tests `pytest`, construction des images Docker, audit des dépendances, scan Trivy, test d'intégration de toute la stack. |
+| **Bonus complémentaire : passerelle Nginx** | Point d'entrée unique en **HTTPS** (certificat auto-signé), redirection HTTP vers HTTPS, microservices non exposés. |
+| **Bonus complémentaire : sécurité** | Clé admin et jeton interne, limitation de débit, en-têtes de sécurité, conteneurs durcis, `pip-audit` et Trivy dans la CI (section 11). |
 
-## 2. Architecture du projet
+## 2. Architecture
+
+![Architecture microservices](docs/architecture.png)
+
+Schéma simplifié :
 
 ```text
         Internet ──► https://localhost (443)  /  http (80) → redirigé vers HTTPS
@@ -45,44 +71,55 @@ Il met en œuvre une architecture Cloud basée sur des **microservices conteneur
 | Catalogue | 5001 | PostgreSQL `catalogue-db` | Gestion des produits, des prix et du stock |
 | Commandes | 5002 | PostgreSQL `commandes-db` | Création et consultation des commandes |
 | Notifications | 5003 | PostgreSQL `notifications-db` | Enregistrement et consultation des notifications |
+| Passerelle Nginx | 80 / 443 | — | Point d'entrée unique, HTTPS, limitation de débit |
 
-Les ports 5001 à 5003 ne sont **plus publiés** : tout passe par la passerelle Nginx (`https://localhost`).
-
-Une première application Flask est également présente dans le dossier `mon-app` (Partie 3 du projet).
+Les ports 5001 à 5003 ne sont **pas publiés** : tout passe par la passerelle Nginx (`https://localhost`). Les bases de données n'ont aucun port publié non plus.
 
 ### Communication entre les microservices
 
-Lorsqu'un client passe une commande :
+Lorsqu'un client passe une commande (`POST /orders`) :
 
-1. Le service Commandes reçoit les informations de la commande.
-2. Il contacte le service Catalogue pour vérifier le produit.
-3. Il vérifie la disponibilité du stock.
-4. Le service Catalogue réserve la quantité demandée (mise à jour atomique du stock).
-5. Le service Commandes enregistre la commande dans sa base PostgreSQL.
-6. Le service Notifications enregistre une notification de confirmation.
+1. Le service **Commandes** reçoit la commande (produit, quantité, e-mail).
+2. Il contacte le service **Catalogue** (`GET /products/{id}`) pour vérifier le produit et le stock.
+3. Il demande au Catalogue de **réserver** la quantité (`POST /products/{id}/reserve`, mise à jour atomique du stock, jeton interne).
+4. Il enregistre la commande dans sa propre base PostgreSQL (en cas d'échec, le stock est restitué).
+5. Il appelle le service **Notifications** (`POST /notify`, jeton interne) qui enregistre le message de confirmation.
+
+Les services se joignent par leur nom sur le réseau Docker (par exemple `http://catalogue:5001`). Si Notifications est indisponible, la commande reste valide.
 
 ## 3. Technologies utilisées
 
 - Python 3.12, Flask, Gunicorn (serveur WSGI de production)
 - PostgreSQL 16 (driver `psycopg2`)
+- Nginx (passerelle HTTPS)
 - Docker, Docker Compose, volumes et réseaux Docker
-- pytest (tests automatiques)
-- Git, GitHub, GitHub Actions
-- API REST
+- pytest (38 tests automatiques)
+- Git, GitHub, GitHub Actions, pip-audit, Trivy
+- API REST (JSON)
 
-## 4. Structure du projet
+## 4. Structure du dépôt
 
 ```text
 cloud-pme-ebusiness/
 │
 ├── .github/workflows/ci.yml      # Pipeline CI/CD (Bonus 3)
+├── docker-compose.yml            # Orchestration des 7 conteneurs
+├── .env.example                  # Modèle de configuration (copier en .env)
+├── .gitignore
+├── README.md
 │
-├── mon-app/                      # Partie 3
+├── docs/                         # Schéma d'architecture et captures d'écran
+│
+├── mon-app/                      # Partie 3 : première application Docker
 │   ├── app.py
 │   ├── requirements.txt
 │   └── Dockerfile
 │
-├── catalogue/
+├── gateway/                      # Passerelle Nginx (HTTPS)
+│   ├── Dockerfile
+│   └── nginx.conf
+│
+├── catalogue/                    # Microservice Catalogue
 │   ├── app.py
 │   ├── requirements.txt
 │   ├── requirements-dev.txt      # pytest
@@ -91,21 +128,16 @@ cloud-pme-ebusiness/
 │   ├── pytest.ini
 │   └── tests/
 │
-├── commandes/                    # même structure
-├── notifications/                # même structure
-│
-├── docker-compose.yml
-├── .env.example                  # modèle de configuration
-├── README.md
-└── .gitignore
+├── commandes/                    # Microservice Commandes (même structure)
+└── notifications/                # Microservice Notifications (même structure)
 ```
 
 ## 5. Installation et lancement
 
 ### Prérequis
 
-- Docker Desktop installé et démarré.
-- Git installé.
+- Docker Desktop installé et démarré
+- Git installé
 
 ### Récupération du projet
 
@@ -116,10 +148,10 @@ cd cloud-pme-ebusiness
 
 ### Configuration (optionnelle)
 
-Le projet fonctionne sans configuration grâce aux valeurs par défaut. Pour personnaliser les identifiants PostgreSQL :
+Le projet fonctionne sans configuration grâce aux valeurs par défaut. Pour personnaliser les identifiants PostgreSQL et les secrets :
 
 ```bash
-cp .env.example .env        # Windows CMD : copy .env.example .env
+cp .env.example .env        # Windows CMD / PowerShell : copy .env.example .env
 ```
 
 Le fichier `.env` est ignoré par Git : les mots de passe ne sont jamais envoyés sur GitHub.
@@ -130,15 +162,69 @@ Le fichier `.env` est ignoré par Git : les mots de passe ne sont jamais envoyé
 docker compose up -d --build
 ```
 
+(Les lancements suivants peuvent utiliser simplement `docker compose up -d`.)
+
 ### Vérification
 
 ```bash
-docker compose ps       # 7 conteneurs : passerelle + 3 services + 3 bases (Healthy)
+docker compose ps       # 7 conteneurs : passerelle + 3 services + 3 bases (healthy)
 docker ps
 docker compose logs
 ```
 
-## 6. API REST et tests manuels
+![docker ps](docs/02-docker-ps.png)
+
+## 6. Démonstration rapide (5 minutes)
+
+Sous Windows PowerShell, utiliser `curl.exe` (et non `curl`). L'option `-k` accepte le certificat auto-signé de démonstration.
+
+**1. Consulter le catalogue** (public) :
+
+```bash
+curl -k https://localhost/products
+```
+
+**2. Passer une commande** (public) :
+
+```bash
+curl -k -X POST https://localhost/orders \
+  -H "Content-Type: application/json" \
+  -d '{"product_id":1,"quantity":2,"email":"client@test.tn"}'
+```
+
+PowerShell (écrire d'abord le JSON dans un fichier pour éviter les problèmes de guillemets) :
+
+```powershell
+'{"product_id":1,"quantity":2,"email":"client@test.tn"}' | Out-File -Encoding ascii order.json
+curl.exe -k -X POST https://localhost/orders -H "Content-Type: application/json" --data-binary "@order.json"
+```
+
+**3. Vérifier la communication entre les microservices** :
+
+```bash
+# Le stock du produit 1 est passé de 100 à 98 (Commandes -> Catalogue)
+curl -k https://localhost/products/1
+
+# La notification a été enregistrée (Commandes -> Notifications)
+curl -k https://localhost/notifications -H "X-API-Key: admin-dev-key"
+
+# Le message apparaît dans les journaux du service Notifications
+docker compose logs notifications --tail 5
+```
+
+> `POST /notify` est une route **interne** : elle n'est pas exposée par la passerelle (réponse 404 depuis l'extérieur). C'est le service Commandes qui l'appelle directement sur le réseau Docker, avec le jeton interne. La preuve de la communication se lit donc dans les journaux et dans `GET /notifications`.
+
+**4. Voir les données dans la base PostgreSQL** :
+
+```bash
+docker exec -it commandes-db psql -U pme -d commandes -c "SELECT * FROM orders;"
+```
+
+| Catalogue | Commande | Communication |
+|---|---|---|
+| ![Catalogue](docs/03-catalogue.png) | ![Commande](docs/04-commande.png) | ![Communication](docs/05-communication.png) |
+
+## 7. API REST
 
 ### Service Catalogue
 
@@ -149,13 +235,9 @@ docker compose logs
 | POST | `/products` | Ajouter un produit (**clé admin** `X-API-Key`) |
 | POST | `/products/<id>/reserve` | Réserver du stock (**interne**, jeton `X-Internal-Token`, bloqué par la passerelle) |
 | POST | `/products/<id>/release` | Restaurer du stock (**interne**, bloqué par la passerelle) |
-| GET | `/health` | Vérifier l'état du service et de sa base |
+| GET | `/health` | État du service et de sa base |
 
-```text
-https://localhost/products
-```
-
-Ajouter un produit (réservé à l'administrateur) :
+Ajouter un produit (administrateur) :
 
 ```bash
 curl -k -X POST https://localhost/products \
@@ -163,34 +245,15 @@ curl -k -X POST https://localhost/products \
   -d '{"name":"Savon au miel","price":9.0,"stock":20}'
 ```
 
-> `-k` accepte le certificat auto-signé de démonstration. PowerShell : utiliser `curl.exe`.
-
 ### Service Commandes
 
 | Méthode | Endpoint | Description |
 |---|---|---|
 | POST | `/orders` | Créer une commande (public) |
 | GET | `/orders` | Consulter les commandes (**clé admin** : données personnelles) |
-| GET | `/health` | Vérifier l'état du service et de sa base |
-
-PowerShell :
-
-```powershell
-Invoke-RestMethod -Method Post `
--Uri https://localhost/orders `
--ContentType "application/json" `
--Body '{"product_id":1,"quantity":2,"email":"client@test.tn"}' `
--SkipCertificateCheck
-```
-
-Linux / macOS / Git Bash :
+| GET | `/health` | État du service et de sa base |
 
 ```bash
-curl -k -X POST https://localhost/orders \
-  -H "Content-Type: application/json" \
-  -d '{"product_id":1,"quantity":2,"email":"client@test.tn"}'
-
-# Consulter les commandes (administrateur)
 curl -k https://localhost/orders -H "X-API-Key: admin-dev-key"
 ```
 
@@ -200,21 +263,20 @@ curl -k https://localhost/orders -H "X-API-Key: admin-dev-key"
 |---|---|---|
 | POST | `/notify` | Enregistrer une notification (**interne**, jeton `X-Internal-Token`, non exposé par la passerelle) |
 | GET | `/notifications` | Consulter les notifications (**clé admin**) |
-| GET | `/health` | Vérifier l'état du service et de sa base |
+| GET | `/health` | État du service et de sa base |
 
-```bash
-curl -k https://localhost/notifications -H "X-API-Key: admin-dev-key"
-```
+### Passerelle
 
-## 7. Persistance des données (Bonus 1 et 2)
+| Route | Rôle |
+|---|---|
+| `GET /health` (port 80) | Contrôle de santé de la passerelle |
+| `GET /health/catalogue`, `/health/commandes`, `/health/notifications` | Santé de chaque service |
 
-Chaque microservice possède sa propre base PostgreSQL, stockée dans un volume Docker nommé :
+## 8. Persistance, réseaux et health checks
 
-- `catalogue_pgdata`
-- `commandes_pgdata`
-- `notifications_pgdata`
+### Persistance (Bonus 1 et 2)
 
-Les volumes conservent les données même après la suppression des conteneurs.
+Chaque microservice possède sa propre base PostgreSQL, stockée dans un volume Docker nommé : `catalogue_pgdata`, `commandes_pgdata`, `notifications_pgdata`. Les données survivent à la suppression des conteneurs.
 
 ```bash
 docker volume ls
@@ -224,28 +286,22 @@ docker compose up -d       # les données sont toujours là
 
 Attention : `docker compose down -v` supprime aussi les volumes et leurs données.
 
-Consulter directement une base :
+### Réseaux Docker (Bonus 2)
 
-```bash
-docker exec -it commandes-db psql -U pme -d commandes -c "SELECT * FROM orders;"
-```
+- `pme_net` : réseau des microservices et de la passerelle (communication par nom de service).
+- `db_net` : réseau **privé** (`internal: true`) réservé aux bases de données. Les bases ne sont accessibles ni depuis la machine hôte ni depuis Internet.
 
-## 8. Réseaux Docker (Bonus 2)
-
-- `pme_net` : réseau des microservices (communication par nom de service, ex. `http://catalogue:5001`).
-- `db_net` : réseau **privé** (`internal: true`) réservé aux bases de données. Les bases ne publient aucun port : elles ne sont pas accessibles depuis la machine hôte ni depuis Internet.
-
-## 9. Health checks et ordre de démarrage
+### Health checks et ordre de démarrage
 
 - Chaque base PostgreSQL est surveillée avec `pg_isready`.
 - Chaque microservice expose `/health`, qui vérifie aussi la connexion à sa base.
-- `depends_on` avec `condition: service_healthy` garantit l'ordre : bases → Catalogue et Notifications → Commandes.
+- `depends_on` avec `condition: service_healthy` garantit l'ordre : bases, puis Catalogue et Notifications, puis Commandes, puis la passerelle.
 
-## 10. Tests automatiques et CI/CD (Bonus 3)
+## 9. Tests automatiques et CI/CD (Bonus 3)
 
 ### Lancer les tests en local
 
-Les tests utilisent un vrai PostgreSQL. Démarrer une base de test :
+Les 38 tests (17 Catalogue, 11 Commandes, 10 Notifications) utilisent un vrai PostgreSQL. Démarrer une base de test :
 
 ```bash
 docker run -d --name pg-test -p 5432:5432 \
@@ -274,13 +330,28 @@ Nettoyage : `docker rm -f pg-test`
 
 Le fichier `.github/workflows/ci.yml` se déclenche à chaque `push` et `pull request` sur `main` :
 
-1. **tests** : exécute `pytest` pour Catalogue, Commandes et Notifications (avec un service PostgreSQL).
-2. **build** : construit les 5 images Docker (`mon-app`, `catalogue`, `commandes`, `notifications`, `gateway`).
+1. **tests** : `pytest` pour Catalogue, Commandes et Notifications (avec un service PostgreSQL).
+2. **build** : construction des 5 images Docker (`mon-app`, `catalogue`, `commandes`, `notifications`, `gateway`).
 3. **dependency-audit** : `pip-audit` recherche les failles connues dans les dépendances Python.
 4. **image-scan** : **Trivy** analyse les 5 images Docker (rapport des failles graves).
-5. **integration** : lance toute la stack avec Docker Compose, puis déroule un scénario de commande complet (stock, commande, notification) et vérifie la sécurité : redirection HTTPS, en-têtes, refus 401 sans clé, 201 avec la clé, routes internes en 403, ports des microservices fermés.
+5. **integration** : lance toute la stack avec Docker Compose, déroule un scénario de commande complet (stock, commande, notification) et vérifie la sécurité (redirection HTTPS, en-têtes, 401 sans clé, 201 avec la clé, routes internes en 403, ports des microservices fermés).
 
-## 11. Première application Docker — Partie 3
+![Pipeline CI/CD](docs/06-ci-github-actions.png)
+
+Le pipeline ne déploie pas encore chez un fournisseur Cloud : la livraison continue vers une plateforme de conteneurs managée est une évolution prévue.
+
+## 10. Parties 2 et 3 : Docker et première application
+
+### Partie 2 : environnement Docker
+
+```bash
+docker --version
+docker run hello-world
+```
+
+### Partie 3 : première application (`mon-app`)
+
+Une application Flask avec un Dockerfile (Gunicorn, utilisateur non root) :
 
 ```bash
 cd mon-app
@@ -288,9 +359,11 @@ docker build -t mon-app .
 docker run -p 8000:8000 mon-app
 ```
 
-Accès : `http://localhost:8000`
+Accès : <http://localhost:8000> (page d'accueil) et <http://localhost:8000/api/info> (JSON).
 
-## 12. Sécurité (Bonus)
+> `mon-app` est indépendante de la stack Docker Compose (la stack n'utilise que les ports 80 et 443). Arrêter `mon-app` avec `Ctrl+C` une fois la vérification faite.
+
+## 11. Sécurité (Bonus)
 
 | Menace | Mesure | Où |
 |---|---|---|
@@ -300,31 +373,40 @@ Accès : `http://localhost:8000`
 | Ajout de produits par un inconnu | **Clé admin** `X-API-Key` sur `POST /products` | `catalogue/app.py` |
 | Fuite de données personnelles (e-mails) | Clé admin sur `GET /orders` et `GET /notifications` | `commandes/`, `notifications/` |
 | Appel direct des routes internes | Blocage Nginx (403) **et** jeton interne `X-Internal-Token` sur `reserve`, `release`, `/notify` | `gateway/`, services |
-| Contournement par les ports des services | Ports 5001 à 5003 **non publiés** : seule la passerelle est exposée | `docker-compose.yml` |
+| Contournement par les ports des services | Ports 5001 à 5003 **non publiés** | `docker-compose.yml` |
 | Compromission d'un conteneur | Utilisateur non-root, `read_only`, `cap_drop: ALL`, `no-new-privileges` | `docker-compose.yml`, Dockerfiles |
 | Failles connues | `pip-audit` (dépendances Python) et **Trivy** (images Docker) dans la CI | `.github/workflows/ci.yml` |
 
-Les secrets se règlent dans le fichier `.env` (voir `.env.example`) : `ADMIN_API_KEY` et `INTERNAL_TOKEN`. Les valeurs par défaut sont réservées à la démonstration : en production, utiliser des valeurs longues et aléatoires.
+Les secrets se règlent dans le fichier `.env` (voir `.env.example`) : `ADMIN_API_KEY` et `INTERNAL_TOKEN`. Les valeurs par défaut (`admin-dev-key`, `internal-dev-token`) sont réservées à la démonstration : en production, utiliser des valeurs longues et aléatoires.
 
-**Limites connues :** certificat auto-signé (en production : Let's Encrypt ou certificat du fournisseur Cloud), une seule clé admin partagée (une solution complète utiliserait des comptes et des jetons JWT), secrets dans `.env` (en production : gestionnaire de secrets du Cloud).
+**Limites connues :** certificat auto-signé (en production : Let's Encrypt ou certificat du fournisseur Cloud), une seule clé admin partagée (une solution complète utiliserait des comptes et des jetons JWT), secrets dans `.env` (en production : gestionnaire de secrets du Cloud), bases PostgreSQL en conteneurs (en production : base managée DBaaS), notifications enregistrées mais aucun e-mail réel envoyé.
 
-## 13. Migration depuis la version SQLite
+## 12. Livrables du sujet
 
-Les anciens volumes `catalogue_data`, `commandes_data` et `notifications_data` ne sont plus utilisés. Pour les supprimer :
+| Livrable demandé | Où le trouver |
+|---|---|
+| Rapport PDF (analyse, tableaux, schémas, recommandations) | `docs/Rapport_Mini-projet_Cloud.pdf` |
+| Dépôt GitHub complet | Ce dépôt |
+| Dockerfile(s) | `mon-app/`, `catalogue/`, `commandes/`, `notifications/`, `gateway/` |
+| `docker-compose.yml` | À la racine |
+| Schéma d'architecture | Section 2 et `docs/architecture.png` |
+| Captures d'écran (Docker Desktop, `docker ps`, application, communication) | Dossier `docs/` et rapport PDF |
+| Vidéo de démonstration (5 à 10 min) | [Voir la vidéo](https://REMPLACER-PAR-LE-LIEN-DE-LA-VIDEO) |
+| Bonus 1, 2, 3 | Sections 1, 8 et 9 |
+
+## 13. Arrêt et nettoyage
 
 ```bash
-docker compose down -v
-docker volume rm catalogue_data commandes_data notifications_data
+docker compose down         # arrête et supprime les conteneurs (données conservées)
+docker compose down -v      # supprime aussi les volumes (données effacées)
 ```
 
-## 14. Arrêt du projet
-
-```bash
-docker compose down
-```
-
-## 15. Équipe du projet
+## 14. Équipe du projet
 
 Projet réalisé dans le cadre du module Cloud Computing — 3ème année E-Business, ESC Sfax.
+
+- Chaima Elloumi
+- Kmar Hakim
+<!-- Ajouter ici les autres membres du groupe (3 à 4 étudiants selon le sujet) -->
 
 Encadrant : M. Kais Loukil
