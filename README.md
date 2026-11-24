@@ -391,7 +391,7 @@ Les secrets se règlent dans le fichier `.env` (voir `.env.example`) : `ADMIN_AP
 | `docker-compose.yml` | À la racine |
 | Schéma d'architecture | Section 2 et 'docs/architecture.png' |
 | Captures d'écran (Docker Desktop, `docker ps`, application, communication) | Dossier `docs/` et rapport PDF |
-| Vidéo de démonstration (5 à 10 min) | [Voir la vidéo](https://REMPLACER-PAR-LE-LIEN-DE-LA-VIDEO) |
+| Vidéo de démonstration (5 à 10 min) | [Voir la vidéo](https://youtu.be/q0dHmdzukmg) |
 | Bonus 1, 2, 3 | Sections 1, 8 et 9 |
 
 ## 13. Arrêt et nettoyage
